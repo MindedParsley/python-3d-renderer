@@ -6,6 +6,7 @@ from numpy.linalg import inv, norm
 import sys
 from collections import defaultdict
 import random
+#some stuff
 
 class Viewer(object):
     def __init__(self):
