@@ -100,9 +100,142 @@ class Viewer(object):
         self.scene.render()
 
         # draw the grid
+        # If move-mode with an axis constraint is active and an object is selected,
+        # draw a long axis line through the object's center in world space.
+        try:
+            if (getattr(self, 'interaction', None) is not None and
+                self.interaction.move_mode and
+                self.interaction.constrain_axis is not None and
+                getattr(self.scene, 'selected_node', None) is not None):
+                node = self.scene.selected_node
+                # object center in local space
+                center = numpy.array(node.aabb.center)
+                # world position from node translation matrix
+                world_pos = numpy.dot(node.translation_matrix, numpy.append(center, 1.0))[:3]
+                axis = self.interaction.constrain_axis
+                axis_vec = numpy.zeros(3)
+                axis_vec[axis] = 1.0
+                length = 50.0
+                p0 = world_pos - axis_vec * length
+                p1 = world_pos + axis_vec * length
+                GL.glDisable(GL.GL_LIGHTING)
+                GL.glLineWidth(3.0)
+                # color per axis
+                col = [(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)][axis]
+                GL.glColor3f(col[0], col[1], col[2])
+                GL.glBegin(GL.GL_LINES)
+                GL.glVertex3f(p0[0], p0[1], p0[2])
+                GL.glVertex3f(p1[0], p1[1], p1[2])
+                GL.glEnd()
+                GL.glLineWidth(1.0)
+        except Exception:
+            print("Error occurred while rendering axis lines")
+
         GL.glDisable(GL.GL_LIGHTING)
+        # ensure the world grid uses a fixed neutral color so guide overlays
+        # (axes/lines) don't change its appearance
+        GL.glColor3f(0.25, 0.25, 0.25)
         GL.glCallList(G_OBJ_PLANE)
         GL.glPopMatrix()
+
+        # draw overlay text (mode / axis) in screen space
+        try:
+            xSize, ySize = GLUT.glutGet(GLUT.GLUT_WINDOW_WIDTH), GLUT.glutGet(GLUT.GLUT_WINDOW_HEIGHT)
+
+            # switch to projection for 2D overlay
+            GL.glMatrixMode(GL.GL_PROJECTION)
+            GL.glPushMatrix()
+            GL.glLoadIdentity()
+            GL.glOrtho(0, xSize, 0, ySize, -1, 1)
+
+            GL.glMatrixMode(GL.GL_MODELVIEW)
+            GL.glPushMatrix()
+            GL.glLoadIdentity()
+
+            # prepare text
+            overlay = ''
+            if getattr(self, 'interaction', None) is not None and self.interaction.move_mode:
+                axis = self.interaction.constrain_axis
+                if axis is None:
+                    overlay = 'Move mode: free (press X/Y/Z to constrain)'
+                else:
+                    overlay = 'Move mode: locked to ' + ('XYZ'[axis])
+
+            if overlay:
+                # draw shadow
+                GL.glColor3f(0.0, 0.0, 0.0)
+                GL.glRasterPos2f(11, ySize - 21)
+                for ch in overlay:
+                    GLUT.glutBitmapCharacter(GLUT.GLUT_BITMAP_HELVETICA_18, ord(ch))
+                # draw foreground
+                GL.glColor3f(1.0, 1.0, 1.0)
+                GL.glRasterPos2f(10, ySize - 20)
+                for ch in overlay:
+                    GLUT.glutBitmapCharacter(GLUT.GLUT_BITMAP_HELVETICA_18, ord(ch))
+
+            # restore matrices
+            GL.glPopMatrix()
+            GL.glMatrixMode(GL.GL_PROJECTION)
+            GL.glPopMatrix()
+            GL.glMatrixMode(GL.GL_MODELVIEW)
+        except Exception:
+            pass
+
+        # draw a small gimbal (XYZ axes) in the top-right corner
+        try:
+            xSize, ySize = GLUT.glutGet(GLUT.GLUT_WINDOW_WIDTH), GLUT.glutGet(GLUT.GLUT_WINDOW_HEIGHT)
+            size = min(120, int(min(xSize, ySize) * 0.25))
+            margin = 10
+
+            # save current viewport
+            prev_viewport = GL.glGetIntegerv(GL.GL_VIEWPORT)
+
+            # set small viewport in top-right
+            GL.glViewport(xSize - size - margin, ySize - size - margin, size, size)
+
+            # set projection for gimbal
+            GL.glMatrixMode(GL.GL_PROJECTION)
+            GL.glPushMatrix()
+            GL.glLoadIdentity()
+            GLU.gluPerspective(40.0, 1.0, 0.1, 100.0)
+
+            # modelview: place camera and apply trackball rotation only
+            GL.glMatrixMode(GL.GL_MODELVIEW)
+            GL.glPushMatrix()
+            GL.glLoadIdentity()
+            GL.glTranslatef(0.0, 0.0, -3.0)
+            # apply rotation from trackball matrix (4x4)
+            try:
+                GL.glMultMatrixf(self.interaction.trackball.matrix)
+            except Exception:
+                pass
+
+            GL.glDisable(GL.GL_LIGHTING)
+            GL.glLineWidth(3.0)
+            GL.glBegin(GL.GL_LINES)
+            # X axis - red
+            GL.glColor3f(1.0, 0.0, 0.0)
+            GL.glVertex3f(0.0, 0.0, 0.0)
+            GL.glVertex3f(1.0, 0.0, 0.0)
+            # Y axis - green
+            GL.glColor3f(0.0, 1.0, 0.0)
+            GL.glVertex3f(0.0, 0.0, 0.0)
+            GL.glVertex3f(0.0, 1.0, 0.0)
+            # Z axis - blue
+            GL.glColor3f(0.0, 0.0, 1.0)
+            GL.glVertex3f(0.0, 0.0, 0.0)
+            GL.glVertex3f(0.0, 0.0, 1.0)
+            GL.glEnd()
+            GL.glLineWidth(1.0)
+
+            # restore matrices and viewport
+            GL.glPopMatrix()
+            GL.glMatrixMode(GL.GL_PROJECTION)
+            GL.glPopMatrix()
+            GL.glMatrixMode(GL.GL_MODELVIEW)
+            GL.glViewport(prev_viewport[0], prev_viewport[1], prev_viewport[2], prev_viewport[3])
+        except Exception:
+            pass
 
         # flush the buffers so that the scene can be drawn
         GL.glFlush()
@@ -148,10 +281,10 @@ class Viewer(object):
         start, direction = self.get_ray(x, y)
         self.scene.pick(start, direction, self.modelView)
 
-    def move(self, x, y):
-        """ Execute a move command on the scene. """
+    def move(self, x, y, axis=None):
+        """ Execute a move command on the scene. Optional `axis` locks movement. """
         start, direction = self.get_ray(x, y)
-        self.scene.move_selected(start, direction, self.inverseModelView)
+        self.scene.move_selected(start, direction, self.inverseModelView, axis=axis)
 
     def rotate_color(self, forward):
         """ 
@@ -200,7 +333,7 @@ class Scene(object):
         if self.selected_node is None: return
         self.selected_node.scale(up)
         
-    def move_selected(self, start, direction, inv_modelview):
+    def move_selected(self, start, direction, inv_modelview, axis=None):
         """ 
         Move the selected node, if there is one.
             
@@ -218,13 +351,19 @@ class Scene(object):
         # The new location of the node is the same depth along the new ray
         newloc = (start + direction * depth)
 
-        # transform the translation with the modelview matrix
-        translation = newloc - oldloc
-        pre_tran = numpy.array([translation[0], translation[1], translation[2], 0])
-        translation = inv_modelview.dot(pre_tran)
+        # transform the translation with the modelview matrix (camera->world)
+        translation_cam = newloc - oldloc
+        pre_tran = numpy.array([translation_cam[0], translation_cam[1], translation_cam[2], 0])
+        translation_world = inv_modelview.dot(pre_tran)
+
+        # apply axis constraint in world space if provided: 0->X,1->Y,2->Z
+        if axis is not None:
+            for i in range(3):
+                if i != axis:
+                    translation_world[i] = 0.0
 
         # translate the node and track its location
-        node.translate(translation[0], translation[1], translation[2])
+        node.translate(translation_world[0], translation_world[1], translation_world[2])
         node.selected_loc = newloc
         
     def place(self, shape, start, direction, inv_modelview):
@@ -409,6 +548,9 @@ class Interaction(object):
         self.mouse_loc = (0, 0)
         # Unsophisticated callback mechanism
         self.callbacks = defaultdict(list)
+        # move/grab mode and axis constraint (None or 0/1/2 for x/y/z)
+        self.move_mode = False
+        self.constrain_axis = None
 
         self.register()
 
@@ -444,6 +586,10 @@ class Interaction(object):
                 self.translate(0, 0, -1.0)
         else:  # mouse button release
             self.pressed = None
+            # if left button released, exit grab/move mode
+            if button == GLUT.GLUT_LEFT_BUTTON:
+                self.move_mode = False
+                self.constrain_axis = None
         GLUT.glutPostRedisplay()
 
     def handle_mouse_move(self, x, screen_y):
@@ -456,7 +602,11 @@ class Interaction(object):
             if self.pressed == GLUT.GLUT_RIGHT_BUTTON:
                 self.translate(dx/60.0, dy/60.0, 0)
             elif self.pressed == GLUT.GLUT_LEFT_BUTTON:
-                self.trigger('move', x, y)
+                # If we're in move/grab mode and an axis is set, forward it
+                if self.move_mode:
+                    self.trigger('move', x, y, axis=self.constrain_axis)
+                else:
+                    self.trigger('move', x, y)
             elif self.pressed == GLUT.GLUT_MIDDLE_BUTTON:
                 if self.trackball is not None:
                     self.trackball.drag_to(self.mouse_loc[0], self.mouse_loc[1], dx, dy)
@@ -469,12 +619,29 @@ class Interaction(object):
         """ Called on keyboard input from the user """
         xSize, ySize = GLUT.glutGet(GLUT.GLUT_WINDOW_WIDTH), GLUT.glutGet(GLUT.GLUT_WINDOW_HEIGHT)
         y = ySize - screen_y
-        if key == 's':
+        # normalize ascii key input (special keys are integers)
+        ascii_key = None
+        if isinstance(key, bytes):
+            try:
+                ascii_key = key.decode('utf-8').lower()
+            except Exception:
+                ascii_key = None
+        elif isinstance(key, str):
+            ascii_key = key.lower()
+
+        if ascii_key == 's':
             self.trigger('place', 'sphere', x, y)
-        elif key == 'c':
+        elif ascii_key == 'c':
             self.trigger('place', 'cube', x, y)
-        elif key == 'f':
+        elif ascii_key == 'f':
             self.trigger('place', 'figure', x, y)
+        elif ascii_key == 'g':
+            # enter grab/move mode; axis will be set by pressing x/y/z
+            self.move_mode = True
+            self.constrain_axis = None
+        elif ascii_key in ('x', 'y', 'z'):
+            if self.move_mode:
+                self.constrain_axis = {'x': 0, 'y': 1, 'z': 2}[ascii_key]
         elif key == GLUT.GLUT_KEY_UP:
             self.trigger('scale', up=True)
         elif key == GLUT.GLUT_KEY_DOWN:
