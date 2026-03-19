@@ -70,6 +70,8 @@ class Viewer(object):
         self.interaction.register_callback('move', self.move)
         self.interaction.register_callback('place', self.place)
         self.interaction.register_callback('rotate_color', self.rotate_color)
+        self.interaction.register_callback('rotate', self.rotate)
+        self.interaction.register_callback('rotate_free', self.rotate_free)
         self.interaction.register_callback('scale', self.scale)
 
     def main_loop(self):
@@ -104,15 +106,18 @@ class Viewer(object):
         # draw a long axis line through the object's center in world space.
         try:
             if (getattr(self, 'interaction', None) is not None and
-                self.interaction.move_mode and
-                self.interaction.constrain_axis is not None and
+                ((self.interaction.move_mode and self.interaction.constrain_axis is not None) or
+                 (self.interaction.rotation_mode and self.interaction.rotation_axis is not None)) and
                 getattr(self.scene, 'selected_node', None) is not None):
                 node = self.scene.selected_node
                 # object center in local space
                 center = numpy.array(node.aabb.center)
                 # world position from node translation matrix
                 world_pos = numpy.dot(node.translation_matrix, numpy.append(center, 1.0))[:3]
-                axis = self.interaction.constrain_axis
+                if self.interaction.move_mode:
+                    axis = self.interaction.constrain_axis
+                else:  # rotation_mode
+                    axis = self.interaction.rotation_axis
                 axis_vec = numpy.zeros(3)
                 axis_vec[axis] = 1.0
                 length = 50.0
@@ -154,12 +159,19 @@ class Viewer(object):
 
             # prepare text
             overlay = ''
-            if getattr(self, 'interaction', None) is not None and self.interaction.move_mode:
-                axis = self.interaction.constrain_axis
-                if axis is None:
-                    overlay = 'Move mode: free (press X/Y/Z to constrain)'
-                else:
-                    overlay = 'Move mode: locked to ' + ('XYZ'[axis])
+            if getattr(self, 'interaction', None) is not None:
+                if self.interaction.move_mode:
+                    axis = self.interaction.constrain_axis
+                    if axis is None:
+                        overlay = 'Move mode: free (press X/Y/Z to constrain)'
+                    else:
+                        overlay = 'Move mode: locked to ' + ('XYZ'[axis])
+                elif self.interaction.rotation_mode:
+                    axis = self.interaction.rotation_axis
+                    if axis is None:
+                        overlay = 'Rotation mode: free (press X/Y/Z to constrain)'
+                    else:
+                        overlay = 'Rotation mode: locked to ' + ('XYZ'[axis])
 
             if overlay:
                 # draw shadow
@@ -297,6 +309,14 @@ class Viewer(object):
         """ Scale the selected Node. Boolean up indicates scaling larger."""
         self.scene.scale_selected(up)
 
+    def rotate(self, axis, angle):
+        """ Rotate the selected Node around the specified axis by the given angle."""
+        self.scene.rotate_selected(axis, angle)
+
+    def rotate_free(self, dx, dy):
+        """ Rotate the selected Node freely based on mouse movement."""
+        self.scene.rotate_selected_free(dx, dy)
+
     def place(self, shape, x, y):
         """ Execute a placement of a new primitive into the scene. """
         start, direction = self.get_ray(x, y)
@@ -332,6 +352,16 @@ class Scene(object):
         """ Scale the current selection """
         if self.selected_node is None: return
         self.selected_node.scale(up)
+        
+    def rotate_selected(self, axis, angle):
+        """ Rotate the current selection around the specified axis """
+        if self.selected_node is None: return
+        self.selected_node.rotate(axis, angle)
+        
+    def rotate_selected_free(self, dx, dy):
+        """ Rotate the current selection freely """
+        if self.selected_node is None: return
+        self.selected_node.rotate_free(dx, dy)
         
     def move_selected(self, start, direction, inv_modelview, axis=None):
         """ 
@@ -423,6 +453,7 @@ class Node(object):
         self.color_index = random.randint(color.MIN_COLOR, color.MAX_COLOR)
         self.aabb = AABB([0.0, 0.0, 0.0], [0.5, 0.5, 0.5])
         self.translation_matrix = numpy.identity(4)
+        self.rotation_matrix = numpy.identity(4)
         self.scaling_matrix = numpy.identity(4)
         self.selected = False
 
@@ -430,6 +461,7 @@ class Node(object):
         """ renders the item to the screen """
         GL.glPushMatrix()
         GL.glMultMatrixf(numpy.transpose(self.translation_matrix))
+        GL.glMultMatrixf(numpy.transpose(self.rotation_matrix))
         GL.glMultMatrixf(self.scaling_matrix)
         cur_color = color.COLORS[self.color_index]
         GL.glColor3f(cur_color[0], cur_color[1], cur_color[2])
@@ -486,6 +518,47 @@ class Node(object):
         self.translation_matrix = numpy.dot(
             self.translation_matrix, 
             translation([x, y, z]))
+
+    def rotate(self, axis, angle):
+        """ Rotate the node around the specified axis by the given angle (in radians) """
+        if axis == 0:  # X axis
+            rot_matrix = numpy.array([
+                [1, 0, 0, 0],
+                [0, numpy.cos(angle), -numpy.sin(angle), 0],
+                [0, numpy.sin(angle), numpy.cos(angle), 0],
+                [0, 0, 0, 1]
+            ])
+        elif axis == 1:  # Y axis
+            rot_matrix = numpy.array([
+                [numpy.cos(angle), 0, numpy.sin(angle), 0],
+                [0, 1, 0, 0],
+                [-numpy.sin(angle), 0, numpy.cos(angle), 0],
+                [0, 0, 0, 1]
+            ])
+        elif axis == 2:  # Z axis
+            rot_matrix = numpy.array([
+                [numpy.cos(angle), -numpy.sin(angle), 0, 0],
+                [numpy.sin(angle), numpy.cos(angle), 0, 0],
+                [0, 0, 1, 0],
+                [0, 0, 0, 1]
+            ])
+        else:
+            return  # Invalid axis
+        
+        self.rotation_matrix = numpy.dot(rot_matrix, self.rotation_matrix)
+
+    def rotate_free(self, dx, dy):
+        """ Rotate the node freely based on mouse dx, dy """
+        sensitivity = 0.01
+        rot_x = numpy.array([[1, 0, 0, 0],
+                             [0, numpy.cos(dx * sensitivity), -numpy.sin(dx * sensitivity), 0],
+                             [0, numpy.sin(dx * sensitivity), numpy.cos(dx * sensitivity), 0],
+                             [0, 0, 0, 1]])
+        rot_y = numpy.array([[numpy.cos(dy * sensitivity), 0, numpy.sin(dy * sensitivity), 0],
+                             [0, 1, 0, 0],
+                             [-numpy.sin(dy * sensitivity), 0, numpy.cos(dy * sensitivity), 0],
+                             [0, 0, 0, 1]])
+        self.rotation_matrix = numpy.dot(rot_y, numpy.dot(rot_x, self.rotation_matrix))
 
 class Primitive(Node):
     def __init__(self):
@@ -551,6 +624,9 @@ class Interaction(object):
         # move/grab mode and axis constraint (None or 0/1/2 for x/y/z)
         self.move_mode = False
         self.constrain_axis = None
+        # rotation mode and axis constraint
+        self.rotation_mode = False
+        self.rotation_axis = None
 
         self.register()
 
@@ -586,10 +662,12 @@ class Interaction(object):
                 self.translate(0, 0, -1.0)
         else:  # mouse button release
             self.pressed = None
-            # if left button released, exit grab/move mode
+            # if left button released, exit grab/move mode and rotation mode
             if button == GLUT.GLUT_LEFT_BUTTON:
                 self.move_mode = False
                 self.constrain_axis = None
+                self.rotation_mode = False
+                self.rotation_axis = None
         GLUT.glutPostRedisplay()
 
     def handle_mouse_move(self, x, screen_y):
@@ -605,6 +683,14 @@ class Interaction(object):
                 # If we're in move/grab mode and an axis is set, forward it
                 if self.move_mode:
                     self.trigger('move', x, y, axis=self.constrain_axis)
+                elif self.rotation_mode:
+                    dx = x - self.mouse_loc[0]
+                    dy = y - self.mouse_loc[1]
+                    if self.rotation_axis is None:
+                        self.trigger('rotate_free', dx, dy)
+                    else:
+                        angle = (dx + dy) * 0.01
+                        self.trigger('rotate', self.rotation_axis, angle)
                 else:
                     self.trigger('move', x, y)
             elif self.pressed == GLUT.GLUT_MIDDLE_BUTTON:
@@ -639,9 +725,15 @@ class Interaction(object):
             # enter grab/move mode; axis will be set by pressing x/y/z
             self.move_mode = True
             self.constrain_axis = None
+        elif ascii_key == 'r':
+            # enter rotation mode; axis will be set by pressing x/y/z
+            self.rotation_mode = True
+            self.rotation_axis = None
         elif ascii_key in ('x', 'y', 'z'):
             if self.move_mode:
                 self.constrain_axis = {'x': 0, 'y': 1, 'z': 2}[ascii_key]
+            elif self.rotation_mode:
+                self.rotation_axis = {'x': 0, 'y': 1, 'z': 2}[ascii_key]
         elif key == GLUT.GLUT_KEY_UP:
             self.trigger('scale', up=True)
         elif key == GLUT.GLUT_KEY_DOWN:
